@@ -361,6 +361,7 @@ svg.tl circle:hover{stroke:var(--ink); stroke-width:1.5}
           <span><i style="background:var(--hve)"></i>HVE สูงสุดรอบ 10 ปี</span>
           <span><i style="background:var(--hvy)"></i>HVY สูงสุดรอบปี</span>
           <span><i style="background:var(--hvq)"></i>HVQ สูงสุดรอบไตรมาส</span>
+          <span id="witchLgd" style="display:none" title="ศุกร์ที่ 3 ของ มี.ค. มิ.ย. ก.ย. ธ.ค. (ถ้าตรงวันหยุดเลื่อนเป็นพฤหัส) · options/futures หมดอายุพร้อมกัน + กองทุนดัชนีปรับพอร์ต · หุ้นติดป้ายวันนี้มักมาจากกองทุน ไม่ใช่ข่าวรายตัว"><svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true"><path d="M5.5 1l4.5 4.5l-4.5 4.5l-4.5-4.5z" fill="var(--ink-2)"/></svg>วัน witching</span>
         </div>
       </div>
       <div class="c-meta"><span id="rangeChip"></span><span id="heroNote" class="c-meta"></span></div>
@@ -527,7 +528,39 @@ function idxOf(s){
   for (let i = 0; i < days.length; i++) if (days[i] >= s) return i;
   return days.length - 1;
 }
-const xAt = (i, W) => PL + (ctx.days.length > 1 ? (i + .5) / ctx.days.length : .5) * (W - PL - PR);
+/* ---------- US witching days: 3rd Friday of Mar/Jun/Sep/Dec (options + index futures expire,
+   S&P/Nasdaq quarterly rebalance). If that Friday is an NYSE holiday (Good Friday, Juneteenth)
+   expiry moves to the Thursday before — e.g. 18 Jun 2026. ---------- */
+function goodFriday(y){
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4,
+    f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), h = (19*a + b - d - g + 15) % 30,
+    i = Math.floor(c / 4), k = c % 4, l = (32 + 2*e + 2*i - h - k) % 7, m = Math.floor((a + 11*h + 22*l) / 451),
+    mo = Math.floor((h + l - 7*m + 114) / 31), da = ((h + l - 7*m + 114) % 31) + 1;
+  return new Date(Date.UTC(y, mo - 1, da - 2)).toISOString().slice(0, 10);
+}
+function nyseFridayHoliday(s){
+  const y = +s.slice(0, 4);
+  if (s === goodFriday(y)) return true;
+  if (y >= 2022){                                   // Juneteenth, Saturday observed on Friday
+    const j = new Date(Date.UTC(y, 5, 19)), w = j.getUTCDay();
+    const obs = w === 6 ? `${y}-06-18` : `${y}-06-19`;
+    if (s === obs) return true;
+  }
+  return false;
+}
+function witchingSet(days){
+  const out = new Set();
+  const ys = [...new Set(days.map(s => +s.slice(0, 4)))];
+  ys.forEach(y => [2, 5, 8, 11].forEach(m => {
+    const w1 = new Date(Date.UTC(y, m, 1)).getUTCDay();
+    let dt = new Date(Date.UTC(y, m, 1 + ((5 - w1 + 7) % 7) + 14));
+    let s = dt.toISOString().slice(0, 10);
+    if (nyseFridayHoliday(s)) s = new Date(+dt - 864e5).toISOString().slice(0, 10);
+    out.add(s);
+  }));
+  return out;
+}
+const xAt = (i, W) => PL +(ctx.days.length > 1 ? (i + .5) / ctx.days.length : .5) * (W - PL - PR);
 const stepOf = W => (W - PL - PR) / Math.max(1, ctx.days.length);
 const inRange = h => !range || (h.d >= ctx.days[range.a] && h.d <= ctx.days[range.b]);
 
@@ -606,6 +639,15 @@ function drawHero(base, anim){
   // latest column: soft highlight band + label
   const L = N - 1, lx = xAt(L, W);
   g += `<rect x="${(lx-step/2).toFixed(1)}" y="${HPT-8}" width="${step.toFixed(1)}" height="${pH+8}" rx="3" fill="var(--accent)" opacity=".11"/>`;
+  // witching days (US only): dashed line behind the column + diamond under the axis
+  const WS = ctx.IS_US ? witchingSet(days) : new Set();
+  ctx.witch = new Set(days.map((s, i) => WS.has(s) ? i : -1).filter(i => i >= 0));
+  document.getElementById("witchLgd").style.display = ctx.witch.size ? "" : "none";   // .c-legend span sets display, so `hidden` alone loses
+  ctx.witch.forEach(i => {
+    const x = xAt(i, W).toFixed(1);
+    g += `<line x1="${x}" x2="${x}" y1="${HPT-8}" y2="${yBase}" stroke="var(--ink-2)" stroke-width="1.2" stroke-dasharray="2 3" opacity=".55"/>`;
+    g += `<path d="M${x} ${yBase+3}l3.5 3.5l-3.5 3.5l-3.5-3.5z" fill="var(--ink-2)"/>`;
+  });
   // date ticks: every other Monday (anchored on the latest Monday), dodging the latest label
   const mons = []; days.forEach((s, i) => { if (dow(s) === 1) mons.push(i); });
   ctx.mondays = mons;
@@ -665,7 +707,7 @@ function heroNote(nShown){
   const {days, tots} = ctx;
   let pk = 0; tots.forEach((t, i) => { if (t > tots[pk]) pk = i; });
   const rt = a => a.a === a.b ? fmtD(days[a.a]) : fmtD(days[a.a]) + " – " + fmtD(days[a.b]);
-  let html = `<span><span class="nw">วันที่ติดป้ายมากสุด</span> <b class="nw">${fmtD(days[pk])}</b> <span class="nw">· ${tots[pk]} ตัว</span> <span class="nw">(<span class="pos">บวก ${ctx.ups[pk]}</span> · <span class="neg">ลบ ${ctx.dns[pk]}</span>)</span></span>`;
+  let html = `<span><span class="nw">วันที่ติดป้ายมากสุด</span> <b class="nw">${fmtD(days[pk])}</b> <span class="nw">· ${tots[pk]} ตัว</span> <span class="nw">(<span class="pos">บวก ${ctx.ups[pk]}</span> · <span class="neg">ลบ ${ctx.dns[pk]}</span>)</span>${ctx.witch && ctx.witch.has(pk) ? ' <span class="nw">· ◆ วัน witching</span>' : ""}</span>`;
   if (range) html += `<span><span class="nw">ช่วงที่เลือก</span> <b class="nw">${rt(range)}</b> <span class="nw">· ${nShown} ตัว</span></span>`;
   html += `<span class="hint">${NOHOVER()
     ? '<span class="nw">แตะวัน</span> <span class="nw">เพื่อกรองรายชื่อด้านล่าง</span>'
@@ -928,6 +970,8 @@ function showSymTip(s, ev){
 function showDayTip(i, ev){
   const b = ctx.byDay[i], tot = ctx.tots[i];
   let h = `<div class="t-d">${WD[dow(ctx.days[i])]} ${fmtD(ctx.days[i])}</div>`;
+  if (ctx.witch && ctx.witch.has(i)) h += `<div class="t-k t-th" style="margin-top:2px">◆ วัน witching</div>` +
+    `<div class="t-v t-th"><span class="nw">options/futures หมดอายุพร้อมกัน</span> <span class="nw">+ กองทุนดัชนีปรับพอร์ต</span></div>`;
   if (!tot) h += `<div class="t-v t-th">ไม่มีหุ้นติดป้ายวันนี้</div>`;
   else [["up", "▲ ปิดบวก", "var(--pos)", ctx.ups[i]], ["dn", "▼ ปิดลบ", "var(--neg)", ctx.dns[i]]].forEach(([side, nm, col, n]) => {
     if (!n) return;
