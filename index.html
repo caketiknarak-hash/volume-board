@@ -616,7 +616,23 @@ function drawHero(base, anim){
   const ups = by.map(b => cnt(b.up)), dns = by.map(b => cnt(b.dn));
   const tots = ups.map((u, i) => u + dns[i]);
   ctx.tots = tots; ctx.ups = ups; ctx.dns = dns;
-  const mU = Math.max(0, ...ups), mD = Math.max(0, ...dns);
+  // Outlier days (e.g. a witching Friday with 10x the usual count) would flatten every other
+  // day, so the scale ignores them and their columns are cut at the plot edge with a break
+  // mark + the real count. Outlier = above 3x the 90th percentile of all non-zero sides AND
+  // at least 2x the tallest side that is kept, so a merely busy day is never cut.
+  const vals = ups.concat(dns).filter(v => v > 0).sort((a, b) => a - b);
+  const p90 = vals.length ? vals[Math.floor((vals.length - 1) * .9)] : 0;
+  let lim = Math.max(20, 3 * p90);   // floor: small counts never flatten the chart enough to cut
+  for (;;){
+    const keep = vals.filter(v => v <= lim), nm = keep.length ? keep[keep.length - 1] : 0;
+    const back = vals.filter(v => v > lim && v < 2 * nm);
+    if (!back.length) break;
+    lim = back[back.length - 1];
+  }
+  const cU = ups.map(v => v > lim), cD = dns.map(v => v > lim);
+  ctx.clipped = cU.some(Boolean) || cD.some(Boolean);
+  const mU = Math.max(0, ...ups.filter((_, i) => !cU[i]), cU.some(Boolean) ? 1 : 0);
+  const mD = Math.max(0, ...dns.filter((_, i) => !cD[i]), cD.some(Boolean) ? 1 : 0);
   const {st} = niceMax(Math.max(1, mU + mD));
   const topU = Math.max(st, Math.ceil(mU / st) * st), topD = mD ? Math.ceil(mD / st) * st : 0;
   const span = topU + topD, y0 = HPT + pH * topU / span;   // y0 = zero line
@@ -669,17 +685,29 @@ function drawHero(base, anim){
   let bars = "";
   const order = ["HVQ","HVY","HVE"];
   // HVQ sits next to the zero line, HVE furthest out, on both sides
+  let cuts = "";
   days.forEach((s, i) => {
     ["up", "dn"].forEach(side => {
+      const up = side === "up", room = up ? y0 - HPT : yBase - y0;   // px from zero line to plot edge
+      const cut = (up ? cU : cD)[i];
       let cum = 0;
       order.forEach(k => {
-        const n = by[i][side][k].length; if (!n) return;
-        const h = pH * n / span, y = side === "up" ? y0 - cum - h : y0 + cum;
-        bars += `<rect class="h-bar${side === "dn" ? " dn" : ""}" style="--i:${i}" x="${(xAt(i,W)-bw/2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" rx="1.5" fill="var(--${k.toLowerCase()})" stroke="var(--surface)" stroke-width=".8"/>`;
+        const n = by[i][side][k].length; if (!n || cum >= room) return;
+        const h = Math.min(pH * n / span, room - cum), y = up ? y0 - cum - h : y0 + cum;
+        bars += `<rect class="h-bar${up ? "" : " dn"}" style="--i:${i}" x="${(xAt(i,W)-bw/2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" rx="1.5" fill="var(--${k.toLowerCase()})" stroke="var(--surface)" stroke-width=".8"/>`;
         cum += h;
       });
+      if (!cut) return;
+      // cut column: a slanted gap near the edge, and the real count in a badge at the edge
+      const x = xAt(i, W), hw = bw / 2 + 2, e = up ? HPT : yBase, dir = up ? 1 : -1;
+      const gy = e + dir * 19;
+      cuts += `<path d="M${(x-hw).toFixed(1)} ${(gy+2).toFixed(1)}L${(x+hw).toFixed(1)} ${(gy-2).toFixed(1)}" stroke="var(--surface)" stroke-width="3.2"/>`;
+      const lbl = String(up ? ups[i] : dns[i]), bwid = Math.max(bw + 2, lbl.length * 6.6 + 7), by0 = up ? e - 1 : e - 13;
+      cuts += `<rect x="${(x-bwid/2).toFixed(1)}" y="${by0.toFixed(1)}" width="${bwid.toFixed(1)}" height="14" rx="4" fill="var(--surface)" stroke="var(--${up ? "pos" : "neg"})" stroke-width="1"/>` +
+        `<text x="${x.toFixed(1)}" y="${(by0+10.5).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--${up ? "pos" : "neg"})" font-family="IBM Plex Mono,monospace">${lbl}</text>`;
     });
   });
+  bars += cuts;
   const hero = document.getElementById("hero");
   hero.setAttribute("width", W); hero.setAttribute("height", H);
   hero.setAttribute("viewBox", `0 0 ${W} ${H}`);
@@ -708,6 +736,7 @@ function heroNote(nShown){
   let pk = 0; tots.forEach((t, i) => { if (t > tots[pk]) pk = i; });
   const rt = a => a.a === a.b ? fmtD(days[a.a]) : fmtD(days[a.a]) + " – " + fmtD(days[a.b]);
   let html = `<span><span class="nw">วันที่ติดป้ายมากสุด</span> <b class="nw">${fmtD(days[pk])}</b> <span class="nw">· ${tots[pk]} ตัว</span> <span class="nw">(<span class="pos">บวก ${ctx.ups[pk]}</span> · <span class="neg">ลบ ${ctx.dns[pk]}</span>)</span>${ctx.witch && ctx.witch.has(pk) ? ' <span class="nw">· ◆ วัน witching</span>' : ""}</span>`;
+  if (ctx.clipped) html += `<span class="hint"><span class="nw">แท่งที่มีกรอบตัวเลข</span> <span class="nw">สูงเกินกรอบ ตัดไว้ให้วันอื่นเห็นชัด</span></span>`;
   if (range) html += `<span><span class="nw">ช่วงที่เลือก</span> <b class="nw">${rt(range)}</b> <span class="nw">· ${nShown} ตัว</span></span>`;
   html += `<span class="hint">${NOHOVER()
     ? '<span class="nw">แตะวัน</span> <span class="nw">เพื่อกรองรายชื่อด้านล่าง</span>'
